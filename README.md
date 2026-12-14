@@ -2,7 +2,7 @@
 
 Conquest Point exchange addon prototype for Ashita v4, inspired by Sparks.
 
-**Status: Pending CatsEyeXI staff approval. Experimental v0.7.0; not tested in-game. Do not enable active purchasing until staff explicitly approves it.**
+**Status: Pending CatsEyeXI staff approval. Experimental v0.8.0; not tested in-game. Do not enable active purchasing until staff explicitly approves it.**
 
 ## Scope
 
@@ -22,14 +22,13 @@ Place conquest.lua and map.lua in Ashita's addons/conquest directory. Load with 
 
 ## In-game UI
 
-Use `/conquest ui` to open or close the Ashita ImGui window. It displays recent national CP balances, allegiance, rank, inventory slots, selectable rewards, NPC names, quantity, reference cost, affordability and queue status. Purchase buttons call the same validated command handler as chat commands. Enable commands remain explicit and require staff approval; Cancel / disable stops future sends. Automatic CP refresh is on by default; the UI includes a manual Refresh CP button and an auto-refresh toggle. Closing the window stops idle polling but does not cancel an active queue. Cancel / disable also turns off automatic refresh. The UI starts hidden; if ImGui cannot load, chat commands remain available. Runtime compatibility is untested.
+Use `/conquest ui` to open or close the Ashita ImGui window. It displays recent national CP balances, allegiance, rank, inventory slots, selectable rewards, NPC names, quantity, reference cost, affordability and queue status. Purchase buttons call the same validated command handler as chat commands. Enable commands remain explicit and require staff approval; Cancel / disable stops future sends. Automatic CP refresh runs only during an explicitly requested purchase batch. The UI includes a one-time Refresh CP button. There is no idle polling. Closing the window does not cancel an active queue. Cancel / disable stops the queue and automatic refresh. The UI starts hidden; if ImGui cannot load, chat commands remain available. Runtime compatibility is untested.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
 | `/conquest refresh` | Request updated CP balances |
-| `/conquest autorefresh on` or `/conquest autorefresh off` | Control automatic refresh |
 | `/conquest ui` | Toggle the in-game exchange window |
 | `/conquest list all` | List all mapped rewards |
 | `/conquest list sandy`, `/conquest list bastok`, `/conquest list windurst` | Filter rewards by nation |
@@ -49,11 +48,11 @@ Use `/conquest ui` to open or close the Ashita ImGui window. It displays recent 
 
 Open Status > Currencies in the FFXI client, close the menu, then run `/conquest status`. The passive reader decodes the three unsigned 32-bit CP values from incoming 0x113 at offsets 0x04, 0x08 and 0x0C. These offsets were verified against a CatsEyeXI capture and the displayed balances. No character balances or raw captures are included in the repository.
 
-Purchases require a snapshot no more than 30 seconds old from the same character and zone, a matching home nation, the reference minimum rank, and sufficient CP against the reference price. A purchase attempt invalidates the snapshot. The addon requests currency data using outgoing 0x10F and awaits incoming 0x113. Idle UI refresh is every 15 seconds; requests are at least five seconds apart, with a ten-second response timeout. The manual Currencies menu remains a fallback. Runtime API availability and refresh behavior need testing. These checks are preliminary, not proof of server-side eligibility. Conquest standing, actual CatsEyeXI costs and cross-nation rules still need verification.
+Purchases require a snapshot no more than 30 seconds old from the same character and zone, a matching home nation, the reference minimum rank, and sufficient CP against the reference price. A purchase attempt invalidates the snapshot. The addon requests currency data using outgoing 0x10F and awaits incoming 0x113. Requests occur before a purchase batch and after each confirmed receipt, including the final item. Requests are at least five seconds apart, with a ten-second response timeout. No periodic requests occur while idle. The manual Currencies menu remains a fallback. Runtime API availability and refresh behavior need testing. These checks are preliminary, not proof of server-side eligibility. Conquest standing, actual CatsEyeXI costs and cross-nation rules still need verification.
 
 ## Experimental bulk queue
 
-Bulk purchasing is disabled on load and requires both /conquest enable and /conquest enablebulk after explicit staff approval. The batch is capped at 80 and current free slots/reference affordability. Only one NPC interaction is active at a time. After a matching inventory receipt, the queue waits at least three seconds and requires a fresh currency snapshot showing the expected debit before proceeding. With automatic refresh enabled, it requests this snapshot without opening the Currencies menu. With auto refresh off, open and close Currencies manually. A requested currency response missing after ten seconds, no refresh within 45 seconds, unexpected debit, NPC/zone/eligibility change, insufficient CP, full inventory or purchase timeout stops the queue. No automatic retries. Cancel stops future sends, not transactions already submitted. Remain present while the queue runs; automatic currency refresh is experimental. Receipt matching and actual price, standing, and runtime behavior require testing.
+Bulk purchasing is disabled on load and requires both /conquest enable and /conquest enablebulk after explicit staff approval. The batch is capped at 80 and current free slots/reference affordability. Only one NPC interaction is active at a time. After a matching inventory receipt, the queue waits at least three seconds and requires a fresh currency snapshot showing the expected debit before proceeding. The batch requests this snapshot automatically without opening the Currencies menu. The final debit is checked before the queue ends and automatic refresh stops. A requested currency response missing after ten seconds, no refresh within 45 seconds, unexpected debit, NPC/zone/eligibility change, insufficient CP, full inventory or purchase timeout stops the queue. No automatic retries. Cancel stops future sends, not transactions already submitted. Select a quantity and click Buy quantity (or use a chat command) after approval and enabling purchasing. The initial refresh checks the entire requested quantity against available CP and slots before starting. Remain present while the queue runs; automatic currency refresh is experimental. Receipt matching and actual price, standing, and runtime behavior require testing.
 
 ## Technical review
 
