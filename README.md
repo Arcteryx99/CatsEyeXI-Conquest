@@ -2,11 +2,19 @@
 
 Conquest Point exchange addon prototype for Ashita v4, inspired by Sparks.
 
-**Status: Pending CatsEyeXI staff approval. Experimental v0.2.0; not tested in-game. Do not enable active purchasing until staff explicitly approves it.**
+**Status: Pending CatsEyeXI staff approval. Experimental v0.3.0; not tested in-game. Do not enable active purchasing until staff explicitly approves it.**
 
 ## Scope
 
-Only one mapped reward at one captured Windurst Woods conquest NPC is supported: Mercenary Captain's Scythe (item ID 16776; reference price 4,000 CP, not verified on CatsEyeXI). Each command attempts one purchase. No bulk purchasing, automatic retries, live CP balance checks, or automatic NPC reset are implemented.
+Three rewards at three captured conquest NPCs are mapped:
+
+| Nation | Reward | Item ID | Reference CP | Zone |
+| --- | --- | --- | --- | --- |
+| San d'Oria | Royal Squire's Halberd | 16844 | 4,000 | Southern San d'Oria |
+| Bastok | Centurion's Axe | 16712 | 4,000 | Bastok Markets |
+| Windurst | Mercenary Captain's Scythe | 16776 | 4,000 | Windurst Woods |
+
+Prices are reference values, not verified CatsEyeXI charges. Only the captured NPC in each zone is supported; rank and conquest standing are not validated locally. Manual captures show identical selection sequences for these three rewards, not successful automated purchases. Each command attempts one purchase. No bulk purchasing, automatic retries, live CP balance checks, or automatic NPC reset are implemented.
 
 ## Installation
 
@@ -16,10 +24,12 @@ Place conquest.lua and map.lua in Ashita's addons/conquest directory. Load with 
 
 | Command | Purpose |
 | --- | --- |
-| `/conquest list` | List mapped rewards |
+| `/conquest list all` | List all mapped rewards |
+| `/conquest list sandy`, `/conquest list bastok`, `/conquest list windurst` | Filter rewards by nation |
+| `/conquest find <name or ID>` | Search mapped rewards |
 | `/conquest slots` | Display free inventory slots |
 | `/conquest enable` | Enable experimental purchasing for the session, only after staff approval |
-| `/conquest buy mrc.cpt. scythe` | Attempt one mapped purchase with NPC menu closed |
+| `/conquest buy <name or item ID>` | Attempt one mapped purchase with NPC menu closed (after approval only) |
 | `/conquest cancel` or `/conquest reset` | Stop pending activity and disable purchasing |
 | `/conquest record` | Record selected packets locally |
 | `/conquest stop` | Stop recording or pending activity |
