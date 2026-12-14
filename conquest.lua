@@ -1,6 +1,6 @@
 addon.name = 'conquest'
 addon.author = 'Conquest development prototype'
-addon.version = '0.6.0'
+addon.version = '0.7.0'
 require('common')
 local db = require('map')
 local pending = nil
@@ -14,6 +14,12 @@ local cp = nil
 local cpTime = nil
 local cpZone = nil
 local cpPlayer = nil
+local autoRefresh = true
+local lastRefresh = 0
+local refreshPending = nil
+local REFRESH_INTERVAL = 15
+local REFRESH_MIN = 5
+local REFRESH_TIMEOUT = 10
 local lastMessage='Ready. Purchasing disabled by default.'
 local function log(s) lastMessage=s; print('[Conquest] '..s) end
 local uiOpen={false}
@@ -77,6 +83,15 @@ local function slots()
     return free
 end
 local function send(id,data) AshitaCore:GetPacketManager():AddOutgoingPacket(id,data:totable()) end
+local function requestCP()
+    local now=os.time()
+    if pending or recording or not playerKey() or zone()==0 then return false end
+    if refreshPending or now-lastRefresh<REFRESH_MIN then return false end
+    lastRefresh=now
+    refreshPending={time=now,player=playerKey(),zone=zone()}
+    AshitaCore:GetPacketManager():AddOutgoingPacket(0x10F,{0x00,0x00,0x00,0x00})
+    return true
+end
 local function select_option(p,flag)
     return struct.pack('bbbbIHHHBBHH',0x5B,0x0A,0,0,p.item.NPC,p.item.Option,p.item.Index,p.index,flag,0,p.item.Zone,p.item.Menu)
 end
@@ -107,6 +122,7 @@ ashita.events.register('packet_in','conquest_in',function(e)
     if e.id==0x113 and type(e.data)=='string' and #e.data>=16 then
         cp={["San d'Oria"]=struct.unpack('I',e.data,5),Bastok=struct.unpack('I',e.data,9),Windurst=struct.unpack('I',e.data,13)}
         cpTime=os.time(); cpZone=zone(); cpPlayer=playerKey()
+        refreshPending=nil
     end
     local p=pending
     if not p or type(e.data)~='string' or zone()~=p.item.Zone then return end
@@ -124,15 +140,20 @@ ashita.events.register('packet_in','conquest_in',function(e)
                 queue.deadline=os.time()+45
                 pending=nil; cp=nil; cpTime=nil
                 if queue.done>=queue.total then stopQueue('Queue complete: '..queue.done..' matching inventory updates. Verify actual CP and items.')
-                else log('Item received. Open Status > Currencies and close it for the next purchase.') end
+                else log('Item received. Waiting for updated CP balance.') end
             else
-                pending=nil; log('Matching inventory update received. Verify CP and item count in game.')
+                pending=nil; cp=nil; cpTime=nil; log('Matching inventory update received. Verify CP and item count in game.')
             end
         end
     end
 end)
 ashita.events.register('d3d_present','conquest_tick',function()
     local p=pending
+    local now=os.time()
+    if refreshPending and (refreshPending.player~=playerKey() or refreshPending.zone~=zone() or now-refreshPending.time>=REFRESH_TIMEOUT) then
+        refreshPending=nil
+        if queue and not p then stopQueue('Queue stopped: currency response missing or session changed.'); return end
+    end
     if cp and (cpZone~=zone() or cpPlayer~=playerKey()) then cp=nil; cpTime=nil end
     if not p then
         if queue then
@@ -141,7 +162,11 @@ ashita.events.register('d3d_present','conquest_tick',function()
             elseif now>=queue.due and freshCP() then
                 if cp[queue.item.Nation]~=queue.priorBalance-queue.item.Cost then stopQueue('Queue stopped: CP debit does not match reference price.')
                 else startNext() end
+            elseif now>=queue.due and autoRefresh then
+                requestCP()
             end
+        elseif autoRefresh and uiOpen[1] and not recording and (not freshCP() or now-cpTime>=REFRESH_INTERVAL) and now-lastRefresh>=REFRESH_INTERVAL then
+            requestCP()
         end
         return
     end
@@ -165,15 +190,26 @@ local function command(args)
     if cmd=='ui' then
         if not okImgui then log('ImGui unavailable. Chat commands still work.'); return end
         uiOpen[1]=not uiOpen[1]
+        if uiOpen[1] and autoRefresh then requestCP() end
         return
     end
-    if cmd=='enable' then
+    if cmd=='refresh' then
+        if requestCP() then log('Currency refresh requested.')
+        else log('Refresh unavailable: busy, waiting for response, or rate limited.') end
+    elseif cmd=='autorefresh' then
+        local mode=(args[3] or ''):lower()
+        if mode=='on' then autoRefresh=true
+        elseif mode=='off' then autoRefresh=false
+        else autoRefresh=not autoRefresh end
+        log('Automatic currency refresh: '..(autoRefresh and 'On' or 'Off'))
+        if autoRefresh then requestCP() end
+    elseif cmd=='enable' then
         enabled=true; log('Experimental single purchases enabled for this session. Use only with staff approval.')
     elseif cmd=='enablebulk' then
         if not enabled then log('Enable single purchasing first, only with staff approval.'); return end
         bulkEnabled=true; log('Bulk queue enabled for this session; separate staff approval required.')
     elseif cmd=='cancel' or cmd=='reset' then
-        pending=nil; queue=nil; bulkEnabled=false; enabled=false; recording=false; log('Stopped. No further packets will be sent. Reopen NPC manually if needed.')
+        pending=nil; queue=nil; bulkEnabled=false; enabled=false; recording=false; autoRefresh=false; refreshPending=nil; log('Stopped. Purchasing and auto refresh disabled. Reopen NPC manually if needed.')
     elseif cmd=='status' or cmd=='points' then
         showStatus()
     elseif cmd=='find' or cmd=='list' then
@@ -200,7 +236,7 @@ local function command(args)
         local id,item
         for k,v in pairs(db) do if name==v.Name:lower() or name==v.Alias or name==tostring(k) then id=k; item=v; break end end
         if not item then log('Unknown reward. /conquest list'); return end
-        if not freshCP() then log('Currency snapshot missing or stale. Open Status > Currencies and try again.'); return end
+        if not freshCP() then if autoRefresh then requestCP() end; log('Currency snapshot missing or stale. Wait for refresh, then try again.'); return end
         local player=AshitaCore:GetMemoryManager():GetPlayer()
         local ok,nation,rank=pcall(function() return player:GetNation(),player:GetRank() end)
         local names={[0]="San d'Oria",[1]="Bastok",[2]="Windurst"}
@@ -230,7 +266,7 @@ local function command(args)
         recording=false; pending=nil; queue=nil; bulkEnabled=false; log('Stopped. Captured '..count..' packets.')
     elseif cmd=='slots' then
         log('Free inventory slots: '..slots())
-    else log('/conquest ui | status | points | list | buy <name> | buyamt10 <name> | buyall <name> | enable | enablebulk | cancel | record | stop | slots') end
+    else log('/conquest ui | refresh | autorefresh on/off | status | points | list | buy <name> | buyamt10 <name> | buyall <name> | enable | enablebulk | cancel | record | stop | slots') end
 end
 
 ashita.events.register('command','conquest_cmd',function(e)
@@ -244,13 +280,19 @@ if okImgui then
     ashita.events.register('d3d_present','conquest_ui',function()
         if not uiOpen[1] then return end
         if imgui.Begin('Conquest Exchange##conquest',uiOpen) then
-            imgui.Text('v0.6.0 - Pending staff approval')
+            imgui.Text('v0.7.0 - Pending staff approval')
             imgui.Separator()
             local fresh=freshCP()
             for _,nation in ipairs({"San d'Oria","Bastok","Windurst"}) do
                 imgui.Text(nation..': '..(fresh and tostring(cp[nation]) or 'Refresh required')..' CP')
             end
-            imgui.TextWrapped('Open and close Status > Currencies for a fresh snapshot.')
+            imgui.Text('Auto refresh: '..(autoRefresh and 'On' or 'Off'))
+            if imgui.Button('Refresh CP') then command({'/conquest','refresh'}) end
+            imgui.SameLine()
+            if imgui.Button(autoRefresh and 'Auto refresh off' or 'Auto refresh on') then command({'/conquest','autorefresh'}) end
+            if refreshPending then imgui.Text('Waiting for server currency response...')
+            elseif fresh then imgui.Text('Currency age: '..(os.time()-cpTime)..' seconds')
+            else imgui.TextWrapped('Awaiting fresh CP. Manual Currencies menu is a fallback.') end
             local free=slots()
             imgui.Text('Free inventory slots: '..free)
             local player=AshitaCore:GetMemoryManager():GetPlayer()
@@ -290,7 +332,7 @@ if okImgui then
             imgui.Separator()
             if queue then
                 imgui.Text('Queue: '..queue.done..' / '..queue.total)
-                if not pending then imgui.TextWrapped('Waiting for currency refresh; close the game menu before continuing.') end
+                if not pending then imgui.TextWrapped('Waiting for verified currency refresh.') end
             elseif pending then imgui.Text('Purchase: '..pending.stage)
             else imgui.Text('Idle') end
             imgui.TextWrapped(lastMessage)
