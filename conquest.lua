@@ -1,6 +1,6 @@
 addon.name = 'conquest'
 addon.author = 'Conquest development prototype'
-addon.version = '0.2.0'
+addon.version = '0.3.0'
 require('common')
 local db = require('map')
 local pending = nil
@@ -34,7 +34,7 @@ local function slots()
     local free=0
     for i=1,inv:GetContainerCountMax(0) do
         local item=inv:GetContainerItem(0,i)
-        if item and item.Id==0 then free=free+1 end
+        if not item or item.Id==0 then free=free+1 end
     end
     return free
 end
@@ -85,13 +85,27 @@ ashita.events.register('command','conquest_cmd',function(e)
     elseif cmd=='cancel' or cmd=='reset' then
         pending=nil; enabled=false; recording=false; log('Stopped. No further packets will be sent. Reopen NPC manually if needed.')
     elseif cmd=='find' or cmd=='list' then
-        for id,item in pairs(db) do log(item.Name..' | '..item.Cost..' CP (reference price) | ID '..id) end
+        local filter=table.concat(args,' ',3):lower()
+        local nations={sandy="san d'oria",sandoria="san d'oria",bastok='bastok',windurst='windurst'}
+        filter=nations[filter] or filter
+        local ids={}
+        for id in pairs(db) do ids[#ids+1]=id end
+        table.sort(ids)
+        local found=false
+        for _,id in ipairs(ids) do
+            local item=db[id]
+            if filter=='' or filter=='all' or filter==item.Nation:lower() or (cmd=='find' and (item.Name:lower():find(filter,1,true) or tostring(id)==filter or item.Alias==filter)) then
+                found=true
+                log(item.Nation..' | '..item.Name..' | '..item.Cost..' CP (reference price) | ID '..id)
+            end
+        end
+        if not found then log('No matching rewards. /conquest list all') end
     elseif cmd=='buy' then
         if not enabled then log('Disabled by default. Obtain staff approval before /conquest enable.'); return end
         if pending or recording then log('Busy or recording.'); return end
         local name=table.concat(args,' ',3):lower()
         local id,item
-        for k,v in pairs(db) do if name==v.Name:lower() or name==v.Alias then id=k; item=v; break end end
+        for k,v in pairs(db) do if name==v.Name:lower() or name==v.Alias or name==tostring(k) then id=k; item=v; break end end
         if not item then log('Unknown reward. /conquest list'); return end
         if zone()~=item.Zone or slots()<1 then log('Wrong zone or no free inventory slot.'); return end
         local ent=nearby(item.NPC)
