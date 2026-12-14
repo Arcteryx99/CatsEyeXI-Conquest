@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 — In-game exchange UI
+- Add optional Ashita ImGui window for balances, reward selection, quantity, reference costs, inventory and queue status.
+- Route UI purchase buttons through the existing validated command handler.
+- Repair malformed bulk command handler from v0.5.0.
+- Keep explicit approval enable commands and attended currency refresh; runtime untested.
+
 ## 0.5.0 — Experimental attended bulk queue
 - Add buyamtN and buyall with separate session enable.
 - Cap batches at 80, available inventory and reference affordability.
