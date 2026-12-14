@@ -1,12 +1,16 @@
 addon.name = 'conquest'
 addon.author = 'Conquest development prototype'
-addon.version = '0.3.0'
+addon.version = '0.4.0'
 require('common')
 local db = require('map')
 local pending = nil
 local enabled = false
 local recording = false
 local count = 0
+local cp = nil
+local cpTime = nil
+local cpZone = nil
+local cpPlayer = nil
 local function log(s) print('[Conquest] '..s) end
 local function capture(direction,e)
     if not recording then return end
@@ -23,6 +27,32 @@ local function capture(direction,e)
     if count>=100 then recording=false; log('Capture limit reached.') end
 end
 local function zone() return AshitaCore:GetMemoryManager():GetParty():GetMemberZone(0) end
+local function playerKey()
+    local ent=GetPlayerEntity()
+    return ent and ent.ServerId or nil
+end
+local function freshCP()
+    return cp and cpTime and cpPlayer and cpPlayer==playerKey() and cpZone==zone() and os.time()-cpTime>=0 and os.time()-cpTime<=30
+end
+local function showStatus()
+    if not freshCP() then
+        log('No recent currency data. Open Status > Currencies, close it, then use /conquest status.')
+    else
+        for _,nation in ipairs({"San d'Oria","Bastok","Windurst"}) do
+            log(nation..': '..cp[nation]..' CP')
+        end
+        log('Currency snapshot age: '..(os.time()-cpTime)..' seconds.')
+    end
+    local player=AshitaCore:GetMemoryManager():GetPlayer()
+    if player then
+        local ok,nation,rank=pcall(function() return player:GetNation(),player:GetRank() end)
+        if ok then
+            local names={[0]="San d'Oria",[1]="Bastok",[2]="Windurst"}
+            log('Allegiance: '..(names[nation] or 'Unknown')..' | Rank: '..tostring(rank))
+        else log('Nation/rank API unavailable.') end
+    end
+    log('Conquest standing and cross-nation eligibility not verified.')
+end
 local function nearby(id)
     for i=0,2303 do
         local ent=GetEntity(i)
@@ -44,6 +74,10 @@ local function select_option(p,flag)
 end
 ashita.events.register('packet_in','conquest_in',function(e)
     capture('IN',e)
+    if e.id==0x113 and type(e.data)=='string' and #e.data>=16 then
+        cp={["San d'Oria"]=struct.unpack('I',e.data,5),Bastok=struct.unpack('I',e.data,9),Windurst=struct.unpack('I',e.data,13)}
+        cpTime=os.time(); cpZone=zone(); cpPlayer=playerKey()
+    end
     local p=pending
     if not p or type(e.data)~='string' or zone()~=p.item.Zone then return end
     local d=e.data
@@ -59,6 +93,7 @@ ashita.events.register('packet_in','conquest_in',function(e)
 end)
 ashita.events.register('d3d_present','conquest_tick',function()
     local p=pending
+    if cp and (cpZone~=zone() or cpPlayer~=playerKey()) then cp=nil; cpTime=nil end
     if not p then return end
     local now=os.time()
     if now>=p.deadline or zone()~=p.item.Zone then pending=nil; log('Stopped: timeout or zone change. No retry; reopen NPC manually if needed.'); return end
@@ -84,6 +119,8 @@ ashita.events.register('command','conquest_cmd',function(e)
         enabled=true; log('Experimental single purchases enabled for this session. Use only with staff approval.')
     elseif cmd=='cancel' or cmd=='reset' then
         pending=nil; enabled=false; recording=false; log('Stopped. No further packets will be sent. Reopen NPC manually if needed.')
+    elseif cmd=='status' or cmd=='points' then
+        showStatus()
     elseif cmd=='find' or cmd=='list' then
         local filter=table.concat(args,' ',3):lower()
         local nations={sandy="san d'oria",sandoria="san d'oria",bastok='bastok',windurst='windurst'}
@@ -107,6 +144,15 @@ ashita.events.register('command','conquest_cmd',function(e)
         local id,item
         for k,v in pairs(db) do if name==v.Name:lower() or name==v.Alias or name==tostring(k) then id=k; item=v; break end end
         if not item then log('Unknown reward. /conquest list'); return end
+        if not freshCP() then log('Currency snapshot missing or stale. Open Status > Currencies and try again.'); return end
+        local player=AshitaCore:GetMemoryManager():GetPlayer()
+        local ok,nation,rank=pcall(function() return player:GetNation(),player:GetRank() end)
+        local names={[0]="San d'Oria",[1]="Bastok",[2]="Windurst"}
+        if not ok or names[nation]~=item.Nation or type(rank)~='number' or rank<item.Rank then
+            log('Home-nation and minimum rank checks failed. Cross-nation purchasing not supported.'); return
+        end
+        if cp[item.Nation]<item.Cost then log('Insufficient CP against reference price.'); return end
+        cp=nil; cpTime=nil -- Require a new snapshot before another attempt.
         if zone()~=item.Zone or slots()<1 then log('Wrong zone or no free inventory slot.'); return end
         local ent=nearby(item.NPC)
         if not ent then log('Stand within 6 yalms of the captured NPC.'); return end
@@ -122,5 +168,5 @@ ashita.events.register('command','conquest_cmd',function(e)
         local max=inv:GetContainerCountMax(0); local free=0
         for i=1,max do local item=inv:GetContainerItem(0,i); if not item or item.Id==0 then free=free+1 end end
         log('Free inventory slots: '..free)
-    else log('/conquest list | buy <name> | enable | cancel | record | stop | slots') end
+    else log('/conquest status | points | list | buy <name> | enable | cancel | record | stop | slots') end
 end)
