@@ -2,7 +2,7 @@
 
 Conquest Point exchange addon prototype for Ashita v4, inspired by Sparks.
 
-**Status: Pending CatsEyeXI staff approval. Experimental v0.5.0; not tested in-game. Do not enable active purchasing until staff explicitly approves it.**
+**Status: Pending CatsEyeXI staff approval. Experimental v0.6.0; not tested in-game. Do not enable active purchasing until staff explicitly approves it.**
 
 ## Scope
 
@@ -20,10 +20,15 @@ NPC identities match the captured server IDs against the [Darkstar NPC database]
 
 Place conquest.lua and map.lua in Ashita's addons/conquest directory. Load with `/addon load conquest`.
 
+## In-game UI
+
+Use `/conquest ui` to open or close the Ashita ImGui window. It displays recent national CP balances, allegiance, rank, inventory slots, selectable rewards, NPC names, quantity, reference cost, affordability and queue status. Purchase buttons call the same validated command handler as chat commands. Enable commands remain explicit and require staff approval; Cancel / disable stops future sends. Bulk still requires manually refreshing currencies after each receipt. Closing the window does not cancel an active queue. The UI starts hidden; if ImGui cannot load, chat commands remain available. Runtime compatibility is untested.
+
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
+| `/conquest ui` | Toggle the in-game exchange window |
 | `/conquest list all` | List all mapped rewards |
 | `/conquest list sandy`, `/conquest list bastok`, `/conquest list windurst` | Filter rewards by nation |
 | `/conquest find <name or ID>` | Search mapped rewards |
