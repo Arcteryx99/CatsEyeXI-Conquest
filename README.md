@@ -2,19 +2,19 @@
 
 Conquest Point exchange addon prototype for Ashita v4, inspired by Sparks.
 
-**Status: Pending CatsEyeXI staff approval. Experimental v0.3.0; not tested in-game. Do not enable active purchasing until staff explicitly approves it.**
+**Status: Pending CatsEyeXI staff approval. Experimental v0.4.0; not tested in-game. Do not enable active purchasing until staff explicitly approves it.**
 
 ## Scope
 
 Three rewards at three captured conquest NPCs are mapped:
 
-| Nation | Reward | Item ID | Reference CP | Zone |
-| --- | --- | --- | --- | --- |
-| San d'Oria | Royal Squire's Halberd | 16844 | 4,000 | Southern San d'Oria |
-| Bastok | Centurion's Axe | 16712 | 4,000 | Bastok Markets |
-| Windurst | Mercenary Captain's Scythe | 16776 | 4,000 | Windurst Woods |
+| Nation | Supported NPC | Zone / map grid | Reward | Item ID | Reference CP | Minimum rank |
+| --- | --- | --- | --- | --- | --- | --- |
+| San d'Oria | Aravoge, T.K. | Southern San d'Oria (F-10) | Royal Squire's Halberd | 16844 | 4,000 | 3 |
+| Bastok | Rabid Wolf, I.M. | Bastok Markets (E-11) | Centurion's Axe | 16712 | 4,000 | 3 |
+| Windurst | Harara, W.W. | Windurst Woods (K-10) | Mercenary Captain's Scythe | 16776 | 4,000 | 3 |
 
-Prices are reference values, not verified CatsEyeXI charges. Only the captured NPC in each zone is supported; rank and conquest standing are not validated locally. Manual captures show identical selection sequences for these three rewards, not successful automated purchases. Each command attempts one purchase. No bulk purchasing, automatic retries, live CP balance checks, or automatic NPC reset are implemented.
+NPC identities match the captured server IDs against the [Darkstar NPC database](https://github.com/DarkstarProject/darkstar/blob/master/sql/npc_list.sql); grid references are from the [Conquest Overseer reference](https://ffxiclopedia.fandom.com/wiki/Conquest_Overseer). Only these exact captured NPCs are supported. Prices and rank requirements are standard reference values, not independently confirmed CatsEyeXI rules. Cross-nation purchases are intentionally blocked. Conquest standing is not yet validated. Manual captures show identical selection sequences for these three rewards, not successful automated purchases. Each command attempts one purchase. No bulk purchasing, automatic retries, automatic currency requests, or automatic NPC reset are implemented.
 
 ## Installation
 
@@ -27,12 +27,19 @@ Place conquest.lua and map.lua in Ashita's addons/conquest directory. Load with 
 | `/conquest list all` | List all mapped rewards |
 | `/conquest list sandy`, `/conquest list bastok`, `/conquest list windurst` | Filter rewards by nation |
 | `/conquest find <name or ID>` | Search mapped rewards |
+| `/conquest status` or `/conquest points` | Display recent CP balances, allegiance and rank where available |
 | `/conquest slots` | Display free inventory slots |
 | `/conquest enable` | Enable experimental purchasing for the session, only after staff approval |
 | `/conquest buy <name or item ID>` | Attempt one mapped purchase with NPC menu closed (after approval only) |
 | `/conquest cancel` or `/conquest reset` | Stop pending activity and disable purchasing |
 | `/conquest record` | Record selected packets locally |
 | `/conquest stop` | Stop recording or pending activity |
+
+## Currency and eligibility checks
+
+Open Status > Currencies in the FFXI client, close the menu, then run `/conquest status`. The passive reader decodes the three unsigned 32-bit CP values from incoming 0x113 at offsets 0x04, 0x08 and 0x0C. These offsets were verified against a CatsEyeXI capture and the displayed balances. No character balances or raw captures are included in the repository.
+
+Purchases require a snapshot no more than 30 seconds old from the same character and zone, a matching home nation, the reference minimum rank, and sufficient CP against the reference price. A purchase attempt invalidates the snapshot; reopen Currencies before another attempt. No automatic currency requests are sent. Runtime API availability and refresh behavior need testing. These checks are preliminary, not proof of server-side eligibility. Conquest standing, actual CatsEyeXI costs and cross-nation rules still need verification.
 
 ## Technical review
 
