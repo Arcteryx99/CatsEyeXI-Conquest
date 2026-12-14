@@ -1,6 +1,6 @@
 addon.name = 'conquest'
 addon.author = 'Conquest development prototype'
-addon.version = '0.7.0'
+addon.version = '0.8.0'
 require('common')
 local db = require('map')
 local pending = nil
@@ -14,10 +14,8 @@ local cp = nil
 local cpTime = nil
 local cpZone = nil
 local cpPlayer = nil
-local autoRefresh = true
 local lastRefresh = 0
 local refreshPending = nil
-local REFRESH_INTERVAL = 15
 local REFRESH_MIN = 5
 local REFRESH_TIMEOUT = 10
 local lastMessage='Ready. Purchasing disabled by default.'
@@ -89,20 +87,20 @@ local function requestCP()
     if refreshPending or now-lastRefresh<REFRESH_MIN then return false end
     lastRefresh=now
     refreshPending={time=now,player=playerKey(),zone=zone()}
-    AshitaCore:GetPacketManager():AddOutgoingPacket(0x10F,{0x00,0x00,0x00,0x00})
+    send(0x10F,struct.pack('bbbb',0x0F,0x03,0,0))
     return true
 end
 local function select_option(p,flag)
     return struct.pack('bbbbIHHHBBHH',0x5B,0x0A,0,0,p.item.NPC,p.item.Option,p.item.Index,p.index,flag,0,p.item.Zone,p.item.Menu)
 end
 local function stopQueue(reason)
-    pending=nil; queue=nil; cp=nil; cpTime=nil
+    pending=nil; queue=nil; refreshPending=nil
     log(reason)
 end
 local function startNext()
     local q=queue
     if not q then return end
-    if not enabled or not bulkEnabled or q.player~=playerKey() or zone()~=q.item.Zone then stopQueue('Queue stopped: session or location changed.'); return end
+    if not enabled or (q.bulk and not bulkEnabled) or q.player~=playerKey() or zone()~=q.item.Zone then stopQueue('Queue stopped: session or location changed.'); return end
     if not freshCP() then return end
     local player=AshitaCore:GetMemoryManager():GetPlayer()
     local ok,nation,rank=pcall(function() return player:GetNation(),player:GetRank() end)
@@ -139,8 +137,7 @@ ashita.events.register('packet_in','conquest_in',function(e)
                 queue.due=os.time()+3
                 queue.deadline=os.time()+45
                 pending=nil; cp=nil; cpTime=nil
-                if queue.done>=queue.total then stopQueue('Queue complete: '..queue.done..' matching inventory updates. Verify actual CP and items.')
-                else log('Item received. Waiting for updated CP balance.') end
+                log('Item received. Waiting for updated CP balance.')
             else
                 pending=nil; cp=nil; cpTime=nil; log('Matching inventory update received. Verify CP and item count in game.')
             end
@@ -159,14 +156,21 @@ ashita.events.register('d3d_present','conquest_tick',function()
         if queue then
             local now=os.time()
             if now>=queue.deadline or queue.player~=playerKey() or zone()~=queue.item.Zone then stopQueue('Queue stopped: refresh timeout or location changed.')
-            elseif now>=queue.due and freshCP() then
-                if cp[queue.item.Nation]~=queue.priorBalance-queue.item.Cost then stopQueue('Queue stopped: CP debit does not match reference price.')
+            elseif now>=queue.due and freshCP() and not refreshPending then
+                local q=queue
+                if q.done==0 then
+                    local limit=math.min(MAX_BATCH,slots(),math.floor(cp[q.item.Nation]/q.item.Cost))
+                    if q.all then q.total=limit end
+                    if q.total<1 or q.total>limit then stopQueue('Queue stopped: requested quantity exceeds available CP or slots. Maximum: '..limit)
+                    else startNext() end
+                elseif cp[q.item.Nation]~=q.priorBalance-q.item.Cost then
+                    stopQueue('Queue stopped: CP debit does not match reference price.')
+                elseif q.done>=q.total then
+                    stopQueue('Queue complete: '..q.done..' items; final CP balance checked. Auto refresh stopped.')
                 else startNext() end
-            elseif now>=queue.due and autoRefresh then
+            elseif now>=queue.due then
                 requestCP()
             end
-        elseif autoRefresh and uiOpen[1] and not recording and (not freshCP() or now-cpTime>=REFRESH_INTERVAL) and now-lastRefresh>=REFRESH_INTERVAL then
-            requestCP()
         end
         return
     end
@@ -190,26 +194,20 @@ local function command(args)
     if cmd=='ui' then
         if not okImgui then log('ImGui unavailable. Chat commands still work.'); return end
         uiOpen[1]=not uiOpen[1]
-        if uiOpen[1] and autoRefresh then requestCP() end
         return
     end
     if cmd=='refresh' then
         if requestCP() then log('Currency refresh requested.')
         else log('Refresh unavailable: busy, waiting for response, or rate limited.') end
     elseif cmd=='autorefresh' then
-        local mode=(args[3] or ''):lower()
-        if mode=='on' then autoRefresh=true
-        elseif mode=='off' then autoRefresh=false
-        else autoRefresh=not autoRefresh end
-        log('Automatic currency refresh: '..(autoRefresh and 'On' or 'Off'))
-        if autoRefresh then requestCP() end
+        log('Automatic refresh runs only during purchase batches. Use /conquest refresh for a one-time update.')
     elseif cmd=='enable' then
         enabled=true; log('Experimental single purchases enabled for this session. Use only with staff approval.')
     elseif cmd=='enablebulk' then
         if not enabled then log('Enable single purchasing first, only with staff approval.'); return end
         bulkEnabled=true; log('Bulk queue enabled for this session; separate staff approval required.')
     elseif cmd=='cancel' or cmd=='reset' then
-        pending=nil; queue=nil; bulkEnabled=false; enabled=false; recording=false; autoRefresh=false; refreshPending=nil; log('Stopped. Purchasing and auto refresh disabled. Reopen NPC manually if needed.')
+        pending=nil; queue=nil; bulkEnabled=false; enabled=false; recording=false; refreshPending=nil; log('Stopped. Purchasing and auto refresh disabled. Reopen NPC manually if needed.')
     elseif cmd=='status' or cmd=='points' then
         showStatus()
     elseif cmd=='find' or cmd=='list' then
@@ -236,37 +234,29 @@ local function command(args)
         local id,item
         for k,v in pairs(db) do if name==v.Name:lower() or name==v.Alias or name==tostring(k) then id=k; item=v; break end end
         if not item then log('Unknown reward. /conquest list'); return end
-        if not freshCP() then if autoRefresh then requestCP() end; log('Currency snapshot missing or stale. Wait for refresh, then try again.'); return end
         local player=AshitaCore:GetMemoryManager():GetPlayer()
         local ok,nation,rank=pcall(function() return player:GetNation(),player:GetRank() end)
         local names={[0]="San d'Oria",[1]="Bastok",[2]="Windurst"}
         if not ok or names[nation]~=item.Nation or type(rank)~='number' or rank<item.Rank then
             log('Home-nation and minimum rank checks failed.'); return
         end
-        if cp[item.Nation]<item.Cost then log('Insufficient CP against reference price.'); return end
         if zone()~=item.Zone or slots()<1 then log('Wrong zone or no free inventory slot.'); return end
         local ent=nearby(item.NPC)
         if not ent then log('Stand within 6 yalms of the captured NPC.'); return end
-        if cmd~='buy' then
-            local limit=math.min(MAX_BATCH,slots(),math.floor(cp[item.Nation]/item.Cost))
-            local requested=cmd=='buyall' and limit or tonumber(cmd:match('^buyamt(%d+)$'))
-            if not requested or requested<1 or requested>limit then log('Invalid quantity. Current maximum: '..limit); return end
-            queue={id=id,item=item,total=requested,done=0,player=playerKey()}
-            startNext()
-            return
-        end
+        local requested=cmd=='buy' and 1 or (cmd=='buyall' and MAX_BATCH or tonumber(cmd:match('^buyamt(%d+)$')))
+        if not requested or requested<1 or requested>MAX_BATCH or (cmd~='buyall' and requested>slots()) then log('Invalid quantity or insufficient inventory slots.'); return end
         cp=nil; cpTime=nil
-        pending={id=id,item=item,index=ent.TargetIndex,stage='menu',deadline=os.time()+15}
-        send(0x01A,struct.pack('bbbbIHHHHfff',0x1A,0x0E,0,0,item.NPC,ent.TargetIndex,0,0,0,0,0,0))
-        log('Waiting for matching NPC menu. One purchase only.')
+        queue={id=id,item=item,total=requested,done=0,player=playerKey(),bulk=cmd~='buy',all=cmd=='buyall',due=os.time(),deadline=os.time()+45}
+        log('Checking CP before purchase batch.')
+        requestCP()
     elseif cmd=='record' then
         if pending or queue then log('Cancel purchase first.'); return end
         count=0; recording=true; log('Recording. Manually purchase one conquest item, then /conquest stop.')
     elseif cmd=='stop' then
-        recording=false; pending=nil; queue=nil; bulkEnabled=false; log('Stopped. Captured '..count..' packets.')
+        recording=false; pending=nil; queue=nil; refreshPending=nil; bulkEnabled=false; log('Stopped. Captured '..count..' packets.')
     elseif cmd=='slots' then
         log('Free inventory slots: '..slots())
-    else log('/conquest ui | refresh | autorefresh on/off | status | points | list | buy <name> | buyamt10 <name> | buyall <name> | enable | enablebulk | cancel | record | stop | slots') end
+    else log('/conquest ui | refresh | status | points | list | buy <name> | buyamt10 <name> | buyall <name> | enable | enablebulk | cancel | record | stop | slots') end
 end
 
 ashita.events.register('command','conquest_cmd',function(e)
@@ -280,16 +270,14 @@ if okImgui then
     ashita.events.register('d3d_present','conquest_ui',function()
         if not uiOpen[1] then return end
         if imgui.Begin('Conquest Exchange##conquest',uiOpen) then
-            imgui.Text('v0.7.0 - Pending staff approval')
+            imgui.Text('v0.8.0 - Pending staff approval')
             imgui.Separator()
             local fresh=freshCP()
             for _,nation in ipairs({"San d'Oria","Bastok","Windurst"}) do
                 imgui.Text(nation..': '..(fresh and tostring(cp[nation]) or 'Refresh required')..' CP')
             end
-            imgui.Text('Auto refresh: '..(autoRefresh and 'On' or 'Off'))
-            if imgui.Button('Refresh CP') then command({'/conquest','refresh'}) end
-            imgui.SameLine()
-            if imgui.Button(autoRefresh and 'Auto refresh off' or 'Auto refresh on') then command({'/conquest','autorefresh'}) end
+            imgui.Text('Auto refresh: '..(queue and 'Batch active' or 'Idle / off'))
+            if not queue and not pending and imgui.Button('Refresh CP') then command({'/conquest','refresh'}) end
             if refreshPending then imgui.Text('Waiting for server currency response...')
             elseif fresh then imgui.Text('Currency age: '..(os.time()-cpTime)..' seconds')
             else imgui.TextWrapped('Awaiting fresh CP. Manual Currencies menu is a fallback.') end
@@ -313,13 +301,13 @@ if okImgui then
                 imgui.SliderInt('Quantity',qty,1,MAX_BATCH)
                 qty[1]=math.max(1,math.min(MAX_BATCH,math.floor(qty[1])))
                 imgui.Text('Estimated cost: '..(qty[1]*item.Cost)..' CP')
-                imgui.Text('Maximum by CP and slots: '..limit)
+                imgui.Text('Maximum by CP and slots: '..(fresh and tostring(limit) or 'Checked on purchase'))
                 imgui.Text('Single: '..(enabled and 'Enabled' or 'Disabled')..' | Bulk: '..(bulkEnabled and 'Enabled' or 'Disabled'))
                 if pending or queue or recording then
                     imgui.Text('Busy - cancel to stop.')
-                elseif enabled and fresh and ok and names[nation]==item.Nation and type(rank)=='number' and rank>=item.Rank and zone()==item.Zone and limit>=1 then
+                elseif enabled and ok and names[nation]==item.Nation and type(rank)=='number' and rank>=item.Rank and zone()==item.Zone and free>=1 then
                     if imgui.Button('Buy one') then command({'/conquest','buy',tostring(selection)}) end
-                    if bulkEnabled and qty[1]<=limit then
+                    if bulkEnabled and qty[1]<=free then
                         imgui.SameLine()
                         if imgui.Button('Buy quantity') then command({'/conquest','buyamt'..qty[1],tostring(selection)}) end
                     end
