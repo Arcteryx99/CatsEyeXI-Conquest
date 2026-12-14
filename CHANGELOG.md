@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 — Currency validation prototype
+- Decode all three CP balances from verified incoming 0x113 offsets.
+- Add status and points commands; display allegiance and rank where supported.
+- Require a recent same-character/zone snapshot, matching home nation, reference rank and sufficient reference CP before a purchase attempt.
+- Document exact captured NPC names, zones, map grids and rewards.
+- No automatic currency requests, cross-nation purchases or standing validation.
+- Runtime untested; staff approval still pending.
+
 ## 0.3.0 — Three-nation experimental support
 - Add Royal Squire's Halberd and Centurion's Axe, retaining Mercenary Captain's Scythe.
 - Map the three captured NPCs and menu IDs; all three manual captures use the same selection sequence.
