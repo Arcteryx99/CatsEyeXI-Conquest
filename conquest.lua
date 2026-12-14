@@ -1,10 +1,13 @@
 addon.name = 'conquest'
 addon.author = 'Conquest development prototype'
-addon.version = '0.4.0'
+addon.version = '0.5.0'
 require('common')
 local db = require('map')
 local pending = nil
 local enabled = false
+local bulkEnabled = false
+local queue = nil
+local MAX_BATCH = 80
 local recording = false
 local count = 0
 local cp = nil
@@ -72,6 +75,28 @@ local function send(id,data) AshitaCore:GetPacketManager():AddOutgoingPacket(id,
 local function select_option(p,flag)
     return struct.pack('bbbbIHHHBBHH',0x5B,0x0A,0,0,p.item.NPC,p.item.Option,p.item.Index,p.index,flag,0,p.item.Zone,p.item.Menu)
 end
+local function stopQueue(reason)
+    pending=nil; queue=nil; cp=nil; cpTime=nil
+    log(reason)
+end
+local function startNext()
+    local q=queue
+    if not q then return end
+    if not enabled or not bulkEnabled or q.player~=playerKey() or zone()~=q.item.Zone then stopQueue('Queue stopped: session or location changed.'); return end
+    if not freshCP() then return end
+    local player=AshitaCore:GetMemoryManager():GetPlayer()
+    local ok,nation,rank=pcall(function() return player:GetNation(),player:GetRank() end)
+    local names={[0]="San d'Oria",[1]="Bastok",[2]="Windurst"}
+    local ent=nearby(q.item.NPC)
+    if not ok or names[nation]~=q.item.Nation or type(rank)~='number' or rank<q.item.Rank or not ent or slots()<1 or cp[q.item.Nation]<q.item.Cost then
+        stopQueue('Queue stopped: eligibility, balance, NPC or inventory check failed.'); return
+    end
+    local balance=cp[q.item.Nation]
+    cp=nil; cpTime=nil
+    pending={id=q.id,item=q.item,index=ent.TargetIndex,stage='menu',deadline=os.time()+15,priorBalance=balance}
+    send(0x01A,struct.pack('bbbbIHHHHfff',0x1A,0x0E,0,0,q.item.NPC,ent.TargetIndex,0,0,0,0,0,0))
+    log('Queue purchase '..(q.done+1)..' of '..q.total)
+end
 ashita.events.register('packet_in','conquest_in',function(e)
     capture('IN',e)
     if e.id==0x113 and type(e.data)=='string' and #e.data>=16 then
@@ -87,20 +112,40 @@ ashita.events.register('packet_in','conquest_in',function(e)
         p.stage='first'; p.due=os.time()+2; p.deadline=os.time()+15
     elseif p.stage=='result' and e.id==0x020 and #d>=16 then
         if struct.unpack('H',d,13)==p.id and struct.unpack('I',d,5)==1 and d:byte(15)==0 then
-            pending=nil; log('Matching inventory update received. Verify CP and item count in game.')
+            if queue then
+                queue.done=queue.done+1
+                queue.priorBalance=p.priorBalance
+                queue.due=os.time()+3
+                queue.deadline=os.time()+45
+                pending=nil; cp=nil; cpTime=nil
+                if queue.done>=queue.total then stopQueue('Queue complete: '..queue.done..' matching inventory updates. Verify actual CP and items.')
+                else log('Item received. Open Status > Currencies and close it for the next purchase.') end
+            else
+                pending=nil; log('Matching inventory update received. Verify CP and item count in game.')
+            end
         end
     end
 end)
 ashita.events.register('d3d_present','conquest_tick',function()
     local p=pending
     if cp and (cpZone~=zone() or cpPlayer~=playerKey()) then cp=nil; cpTime=nil end
-    if not p then return end
+    if not p then
+        if queue then
+            local now=os.time()
+            if now>=queue.deadline or queue.player~=playerKey() or zone()~=queue.item.Zone then stopQueue('Queue stopped: refresh timeout or location changed.')
+            elseif now>=queue.due and freshCP() then
+                if cp[queue.item.Nation]~=queue.priorBalance-queue.item.Cost then stopQueue('Queue stopped: CP debit does not match reference price.')
+                else startNext() end
+            end
+        end
+        return
+    end
     local now=os.time()
-    if now>=p.deadline or zone()~=p.item.Zone then pending=nil; log('Stopped: timeout or zone change. No retry; reopen NPC manually if needed.'); return end
+    if now>=p.deadline or zone()~=p.item.Zone then stopQueue('Stopped: timeout or zone change. No retry; reopen NPC manually if needed.'); return end
     if p.stage~='first' and p.stage~='second' then return end
     if now<p.due then return end
     local ent=nearby(p.item.NPC)
-    if not ent or ent.TargetIndex~=p.index or slots()<1 then pending=nil; log('Stopped: NPC or inventory changed.'); return end
+    if not ent or ent.TargetIndex~=p.index or slots()<1 then stopQueue('Stopped: NPC or inventory changed.'); return end
     if p.stage=='first' then
         p.stage='second'; p.due=now+2
         send(0x05B,select_option(p,1))
@@ -117,8 +162,11 @@ ashita.events.register('command','conquest_cmd',function(e)
     local cmd=(args[2] or 'help'):lower()
     if cmd=='enable' then
         enabled=true; log('Experimental single purchases enabled for this session. Use only with staff approval.')
+    elseif cmd=='enablebulk' then
+        if not enabled then log('Enable single purchasing first, only with staff approval.'); return end
+        bulkEnabled=true; log('Bulk queue enabled for this session; separate staff approval required.')
     elseif cmd=='cancel' or cmd=='reset' then
-        pending=nil; enabled=false; recording=false; log('Stopped. No further packets will be sent. Reopen NPC manually if needed.')
+        pending=nil; queue=nil; bulkEnabled=false; enabled=false; recording=false; log('Stopped. No further packets will be sent. Reopen NPC manually if needed.')
     elseif cmd=='status' or cmd=='points' then
         showStatus()
     elseif cmd=='find' or cmd=='list' then
@@ -137,7 +185,96 @@ ashita.events.register('command','conquest_cmd',function(e)
             end
         end
         if not found then log('No matching rewards. /conquest list all') end
-    elseif cmd=='buy' then
+    elseif cmd=='buy' or cmd=='buyall' or cmd:match('^buyamt%d+
+        if not enabled then log('Disabled by default. Obtain staff approval before /conquest enable.'); return end
+        if pending or queue or recording then log('Busy or recording.'); return end
+        if cmd~='buy' and not bulkEnabled then log('Bulk disabled. Separate staff approval and /conquest enablebulk required.'); return end
+        local name=table.concat(args,' ',3):lower()
+        local id,item
+        for k,v in pairs(db) do if name==v.Name:lower() or name==v.Alias or name==tostring(k) then id=k; item=v; break end end
+        if not item then log('Unknown reward. /conquest list'); return end
+        if not freshCP() then log('Currency snapshot missing or stale. Open Status > Currencies and try again.'); return end
+        local player=AshitaCore:GetMemoryManager():GetPlayer()
+        local ok,nation,rank=pcall(function() return player:GetNation(),player:GetRank() end)
+        local names={[0]="San d'Oria",[1]="Bastok",[2]="Windurst"}
+        if not ok or names[nation]~=item.Nation or type(rank)~='number' or rank<item.Rank then
+            log('Home-nation and minimum rank checks failed. Cross-nation purchasing not supported.'); return
+        end
+        if cp[item.Nation]<item.Cost then log('Insufficient CP against reference price.'); return end
+        if zone()~=item.Zone or slots()<1 then log('Wrong zone or no free inventory slot.'); return end
+        local ent=nearby(item.NPC)
+        if not ent then log('Stand within 6 yalms of the captured NPC.'); return end
+        if cmd~='buy' then
+            local limit=math.min(MAX_BATCH,slots(),math.floor(cp[item.Nation]/item.Cost))
+            local requested=cmd=='buyall' and limit or tonumber(cmd:match('^buyamt(%d+)
+        send(0x01A,struct.pack('bbbbIHHHHfff',0x1A,0x0E,0,0,item.NPC,ent.TargetIndex,0,0,0,0,0,0))
+        log('Waiting for matching NPC menu. One purchase only.')
+    elseif cmd=='record' then
+        if pending or queue then log('Cancel purchase first.'); return end
+        count=0; recording=true; log('Recording. Manually purchase one conquest item, then /conquest stop.')
+    elseif cmd=='stop' then recording=false; pending=nil; queue=nil; bulkEnabled=false; log('Stopped. Captured '..count..' packets.')
+    elseif cmd=='slots' then
+        local inv=AshitaCore:GetMemoryManager():GetInventory()
+        local max=inv:GetContainerCountMax(0); local free=0
+        for i=1,max do local item=inv:GetContainerItem(0,i); if not item or item.Id==0 then free=free+1 end end
+        log('Free inventory slots: '..free)
+    else log('/conquest status | points | list | buy <name> | buyamt10 <name> | buyall <name> | enable | enablebulk | cancel | record | stop | slots') end
+end)
+) then
+        if not enabled then log('Disabled by default. Obtain staff approval before /conquest enable.'); return end
+        if pending or recording then log('Busy or recording.'); return end
+        local name=table.concat(args,' ',3):lower()
+        local id,item
+        for k,v in pairs(db) do if name==v.Name:lower() or name==v.Alias or name==tostring(k) then id=k; item=v; break end end
+        if not item then log('Unknown reward. /conquest list'); return end
+        if not freshCP() then log('Currency snapshot missing or stale. Open Status > Currencies and try again.'); return end
+        local player=AshitaCore:GetMemoryManager():GetPlayer()
+        local ok,nation,rank=pcall(function() return player:GetNation(),player:GetRank() end)
+        local names={[0]="San d'Oria",[1]="Bastok",[2]="Windurst"}
+        if not ok or names[nation]~=item.Nation or type(rank)~='number' or rank<item.Rank then
+            log('Home-nation and minimum rank checks failed. Cross-nation purchasing not supported.'); return
+        end
+        if cp[item.Nation]<item.Cost then log('Insufficient CP against reference price.'); return end
+        cp=nil; cpTime=nil -- Require a new snapshot before another attempt.
+        if zone()~=item.Zone or slots()<1 then log('Wrong zone or no free inventory slot.'); return end
+        local ent=nearby(item.NPC)
+        if not ent then log('Stand within 6 yalms of the captured NPC.'); return end
+        pending={id=id,item=item,index=ent.TargetIndex,stage='menu',deadline=os.time()+15}
+        send(0x01A,struct.pack('bbbbIHHHHfff',0x1A,0x0E,0,0,item.NPC,ent.TargetIndex,0,0,0,0,0,0))
+        log('Waiting for matching NPC menu. One purchase only.')
+    elseif cmd=='record' then
+        if pending then log('Cancel purchase first.'); return end
+        count=0; recording=true; log('Recording. Manually purchase one conquest item, then /conquest stop.')
+    elseif cmd=='stop' then recording=false; pending=nil; log('Stopped. Captured '..count..' packets.')
+    elseif cmd=='slots' then
+        local inv=AshitaCore:GetMemoryManager():GetInventory()
+        local max=inv:GetContainerCountMax(0); local free=0
+        for i=1,max do local item=inv:GetContainerItem(0,i); if not item or item.Id==0 then free=free+1 end end
+        log('Free inventory slots: '..free)
+    else log('/conquest status | points | list | buy <name> | enable | cancel | record | stop | slots') end
+end)
+))
+            if not requested or requested<1 or requested>limit then log('Invalid quantity. Current maximum: '..limit); return end
+            queue={id=id,item=item,total=requested,done=0,player=playerKey()}
+            startNext()
+            return
+        end
+        cp=nil; cpTime=nil
+        pending={id=id,item=item,index=ent.TargetIndex,stage='menu',deadline=os.time()+15}
+        send(0x01A,struct.pack('bbbbIHHHHfff',0x1A,0x0E,0,0,item.NPC,ent.TargetIndex,0,0,0,0,0,0))
+        log('Waiting for matching NPC menu. One purchase only.')
+    elseif cmd=='record' then
+        if pending then log('Cancel purchase first.'); return end
+        count=0; recording=true; log('Recording. Manually purchase one conquest item, then /conquest stop.')
+    elseif cmd=='stop' then recording=false; pending=nil; log('Stopped. Captured '..count..' packets.')
+    elseif cmd=='slots' then
+        local inv=AshitaCore:GetMemoryManager():GetInventory()
+        local max=inv:GetContainerCountMax(0); local free=0
+        for i=1,max do local item=inv:GetContainerItem(0,i); if not item or item.Id==0 then free=free+1 end end
+        log('Free inventory slots: '..free)
+    else log('/conquest status | points | list | buy <name> | enable | cancel | record | stop | slots') end
+end)
+) then
         if not enabled then log('Disabled by default. Obtain staff approval before /conquest enable.'); return end
         if pending or recording then log('Busy or recording.'); return end
         local name=table.concat(args,' ',3):lower()
