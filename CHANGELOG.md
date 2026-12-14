@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 — Automatic currency refresh
+- Request currency data using outgoing 0x10F and consume incoming 0x113.
+- Refresh on UI opening, every 15 seconds while idle and after bulk receipts as needed.
+- Five-second minimum request interval, ten-second response timeout and one outstanding request.
+- Add Refresh CP and auto-refresh toggle; cancel also disables auto refresh.
+- Keep expected-debit checks, approval gates and manual fallback; CatsEyeXI runtime untested.
+
 ## 0.6.0 — In-game exchange UI
 - Add optional Ashita ImGui window for balances, reward selection, quantity, reference costs, inventory and queue status.
 - Route UI purchase buttons through the existing validated command handler.
