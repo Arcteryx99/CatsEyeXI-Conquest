@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 — Purchase-scoped currency refresh
+- Refresh CP automatically before a requested batch and after each matching receipt, including the final item.
+- Check initial batch affordability and verify each expected debit before continuing or completing.
+- Stop automatic requests on completion, cancellation or failure; no idle polling.
+- Keep manual one-time Refresh CP and existing approval, eligibility and rate-limit checks.
+- Match currency request header to the supplied Sparks reference; CatsEyeXI runtime untested.
+
 ## 0.7.0 — Automatic currency refresh
 - Request currency data using outgoing 0x10F and consume incoming 0x113.
 - Refresh on UI opening, every 15 seconds while idle and after bulk receipts as needed.
