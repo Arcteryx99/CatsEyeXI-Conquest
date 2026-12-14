@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 — Experimental attended bulk queue
+- Add buyamtN and buyall with separate session enable.
+- Cap batches at 80, available inventory and reference affordability.
+- Require a matching receipt and a fresh manually refreshed CP snapshot with expected debit before the next purchase.
+- Stop on timeout, changed eligibility, unexpected debit or cancellation; no retries.
+- Runtime untested; separate staff approval required.
+
 ## 0.4.0 — Currency validation prototype
 - Decode all three CP balances from verified incoming 0x113 offsets.
 - Add status and points commands; display allegiance and rank where supported.
